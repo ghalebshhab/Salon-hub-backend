@@ -30,6 +30,18 @@ public interface SalonClosureRepo extends JpaRepository<SalonClosure, Long> {
             @Param("endDate") LocalDate endDate
     );
 
+    /** Closures that touch the range from {@code fromDate} to {@code toDate} (slot engine). */
+    @Query("""
+            SELECT closure FROM SalonClosure closure
+            WHERE closure.salon.id = :salonId
+              AND closure.startDate <= :toDate AND closure.endDate >= :fromDate
+            """)
+    List<SalonClosure> findOverlapping(
+            @Param("salonId") Long salonId,
+            @Param("fromDate") LocalDate fromDate,
+            @Param("toDate") LocalDate toDate
+    );
+
     List<SalonClosure> findBySalonIdAndEndDateGreaterThanEqualOrderByStartDateAsc(
             Long salonId,
             LocalDate fromDate

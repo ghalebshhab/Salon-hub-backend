@@ -34,6 +34,18 @@ public interface EmployeeTimeOffRepo extends JpaRepository<EmployeeTimeOff, Long
             @Param("endDate") LocalDate endDate
     );
 
+    /** Time off of these employees that touches the range (slot engine). */
+    @Query("""
+            SELECT timeOff FROM EmployeeTimeOff timeOff
+            WHERE timeOff.employee.id IN :employeeIds
+              AND timeOff.startDate <= :toDate AND timeOff.endDate >= :fromDate
+            """)
+    List<EmployeeTimeOff> findOverlapping(
+            @Param("employeeIds") Collection<Long> employeeIds,
+            @Param("fromDate") LocalDate fromDate,
+            @Param("toDate") LocalDate toDate
+    );
+
     List<EmployeeTimeOff> findByEmployeeIdAndEndDateGreaterThanEqualOrderByStartDateAsc(
             Long employeeId,
             LocalDate fromDate

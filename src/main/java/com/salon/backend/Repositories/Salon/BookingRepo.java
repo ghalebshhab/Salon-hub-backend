@@ -55,6 +55,14 @@ public interface BookingRepo extends JpaRepository<Booking, Long> {
             Collection<BookingStatus> statuses
     );
 
+    /** Busy bookings for a range of days in one query (slot engine). */
+    List<Booking> findByAssignedEmployeeIdInAndBookingDateBetweenAndStatusIn(
+            Collection<Long> employeeIds,
+            LocalDate fromDate,
+            LocalDate toDate,
+            Collection<BookingStatus> statuses
+    );
+
     List<Booking> findByAssignedEmployeeIdAndBookingDateAndStatusIn(
             Long employeeId,
             LocalDate bookingDate,
