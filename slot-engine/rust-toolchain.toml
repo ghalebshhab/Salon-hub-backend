@@ -1,0 +1,6 @@
+# Lock the Rust version for this project.
+# rustup reads this file and uses the same version on every computer.
+[toolchain]
+channel = "1.100.1"
+components = ["rustfmt", "clippy"]
+profile = "minimal"

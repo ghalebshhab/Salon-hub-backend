@@ -1,0 +1,28 @@
+[package]
+name = "slot-engine"
+version = "0.1.0"
+edition = "2024"
+description = "SalonHub booking slot engine: calculates free appointment times"
+publish = false
+
+[dependencies]
+# Web server and routing.
+axum = "0.8.9"
+# Dates and times (LocalDate / LocalTime in Java).
+chrono = { version = "0.4.45", features = ["serde"] }
+# Convert Rust structs to JSON and back.
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+# Async runtime: runs the server and handles many requests at the same time.
+tokio = { version = "1.54.1", features = ["full"] }
+# Logs.
+tracing = "0.1.44"
+tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
+
+# Settings for `cargo build --release` (the build for the server).
+[profile.release]
+# Smaller and faster program, but a slower build.
+lto = true
+codegen-units = 1
+# Stop at once on a panic. Render then restarts the service.
+panic = "abort"
