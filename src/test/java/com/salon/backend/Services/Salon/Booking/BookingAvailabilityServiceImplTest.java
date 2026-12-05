@@ -81,7 +81,8 @@ class BookingAvailabilityServiceImplTest {
                 timeOffRepo,
                 closureRepo,
                 scheduleAvailability,
-                CLOCK
+                CLOCK,
+                com.salon.backend.Services.Salon.Booking.SlotEngine.SlotEngineGateway.off()
         );
         lenient().when(scheduleAvailability.isSalonOpenFor(any(), any(), anyInt()))
                 .thenAnswer(invocation -> {

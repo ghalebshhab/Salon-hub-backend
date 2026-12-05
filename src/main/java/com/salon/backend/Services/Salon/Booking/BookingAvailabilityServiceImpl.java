@@ -26,6 +26,10 @@ import com.salon.backend.Repositories.Salon.SalonClosureRepo;
 import com.salon.backend.Repositories.Salon.SalonRepo;
 import com.salon.backend.Repositories.Salon.SalonServiceRepo;
 import com.salon.backend.Repositories.User.UserRepo;
+import com.salon.backend.Services.Salon.Booking.SlotEngine.SlotEngineGateway;
+import com.salon.backend.Services.Salon.Booking.SlotEngine.SlotEngineMode;
+import com.salon.backend.Services.Salon.Booking.SlotEngine.SlotEngineQuery;
+import com.salon.backend.Services.Salon.Booking.SlotEngine.SlotEngineResult;
 import com.salon.backend.Services.Salon.Employee.EmployeeScheduleAvailability;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
@@ -44,6 +48,7 @@ import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.function.Function;
 import java.util.stream.Collectors;
@@ -78,6 +83,7 @@ public class BookingAvailabilityServiceImpl implements BookingAvailabilityServic
     private final SalonClosureRepo closureRepo;
     private final EmployeeScheduleAvailability scheduleAvailability;
     private final Clock clock;
+    private final SlotEngineGateway slotEngine;
 
     @Override
     @Transactional(readOnly = true)
@@ -271,7 +277,72 @@ public class BookingAvailabilityServiceImpl implements BookingAvailabilityServic
         return unavailableReason(employee, data, booking);
     }
 
+    /**
+     * Chooses who calculates, by {@code slot-engine.mode}:
+     * OFF = Java only; SHADOW = both, Java answers, differences are logged;
+     * ON = Rust answers, Java answers if Rust fails.
+     */
     private BookingAvailabilityResponse buildResponse(
+            Salon salon,
+            List<User> eligibleEmployees,
+            LocalDate date,
+            int duration,
+            Long excludedBookingId,
+            Long requestedEmployeeId) {
+        SlotEngineMode mode = slotEngine.mode();
+        if (mode == SlotEngineMode.OFF) {
+            return buildJavaResponse(salon, eligibleEmployees, date, duration, excludedBookingId, requestedEmployeeId);
+        }
+        SlotEngineQuery query = new SlotEngineQuery(
+                salon, eligibleEmployees, date, duration, excludedBookingId, requestedEmployeeId);
+        Optional<BookingAvailabilityResponse> rustAnswer = slotEngine.calculate(
+                query, result -> fromSlotEngine(salon, eligibleEmployees, date, duration, result));
+        if (mode == SlotEngineMode.ON) {
+            return rustAnswer.orElseGet(() ->
+                    buildJavaResponse(salon, eligibleEmployees, date, duration, excludedBookingId, requestedEmployeeId));
+        }
+        BookingAvailabilityResponse javaAnswer =
+                buildJavaResponse(salon, eligibleEmployees, date, duration, excludedBookingId, requestedEmployeeId);
+        rustAnswer.ifPresent(rust -> slotEngine.reportShadow(query, javaAnswer, rust));
+        return javaAnswer;
+    }
+
+    /** Turns the Rust answer (employee ids) into the API answer (names and specialties). */
+    private BookingAvailabilityResponse fromSlotEngine(
+            Salon salon,
+            List<User> eligibleEmployees,
+            LocalDate date,
+            int duration,
+            SlotEngineResult result) {
+        Map<Long, User> employeesById = eligibleEmployees.stream()
+                .collect(Collectors.toMap(User::getId, Function.identity()));
+        List<BookingAvailabilitySlotResponse> slots = result.slots().stream()
+                .map(slot -> new BookingAvailabilitySlotResponse(
+                        LocalTime.parse(slot.time()),
+                        slot.employeeIds().stream()
+                                .map(id -> {
+                                    User employee = employeesById.get(id);
+                                    if (employee == null) {
+                                        throw new IllegalStateException("Slot engine returned unknown employee " + id);
+                                    }
+                                    return mapEmployee(employee);
+                                })
+                                .toList()))
+                .toList();
+        return new BookingAvailabilityResponse(
+                salon.getId(),
+                date,
+                duration,
+                SLOT_INTERVAL_MINUTES,
+                MINIMUM_LEAD_MINUTES,
+                slots,
+                result.unavailableReason(),
+                result.nextAvailableDate() == null ? null : LocalDate.parse(result.nextAvailableDate())
+        );
+    }
+
+    /** The original Java calculation. */
+    private BookingAvailabilityResponse buildJavaResponse(
             Salon salon,
             List<User> eligibleEmployees,
             LocalDate date,
