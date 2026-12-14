@@ -168,3 +168,21 @@ cleanup, or transaction-orphan gaps. Item 2 remains IN PROGRESS.
 Focused provider/service tests passed 143 cases; full `mvnw.cmd -B verify` passed 273 tests
 with zero failures, errors, or skips and packaged the executable JAR. No live Cloudinary
 credentials were available, so all provider checks used mocked HTTP responses.
+
+December 14 continuation adds durable cleanup for assets that cannot be deleted immediately.
+Failed replacement-cover cleanup and rejected cover-type cleanup are persisted in a unique
+pending-deletion queue and retried in bounded batches by the already-enabled scheduler. Assets
+uploaded before a media transaction rolls back are also queued after transaction completion,
+so a database rollback does not silently leave a Cloudinary orphan. Retries remove records only
+after the provider confirms deletion (including its safe not-found completion); failures use
+bounded exponential backoff and remain durable. The queue is internal only and accepts asset
+identity solely from a validated provider result or the persisted salon record, never from a
+client deletion request. Hibernate `ddl-auto=update` creates `pending_media_deletions` on
+deployment. This advances cleanup durability but does not validate remote content limits or
+complete the remaining coordinated item-2 gaps.
+Focused media tests passed 35 tests. Full `mvnw.cmd -B verify` passed 279 tests with zero
+failures, errors or skips and packaged the executable JAR. The unchanged frontend workspace
+also passed `npm.cmd run check`: ESLint with zero warnings, 215 tests and a production build.
+That frontend verification includes pre-existing user changes and is not a clean daily-branch
+reproducibility claim. No Cloudinary credentials were available, so no live provider request
+or live cleanup success is claimed.

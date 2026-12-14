@@ -40,6 +40,7 @@ class SalonMediaServiceImplTest {
     @Mock private SalonRepo salonRepo;
     @Mock private UserRepo userRepo;
     @Mock private EmployeeWorkMediaRepo workMediaRepo;
+    @Mock private MediaCleanupService mediaCleanupService;
     @InjectMocks private SalonMediaServiceImpl service;
 
     @Test
@@ -100,6 +101,27 @@ class SalonMediaServiceImplTest {
         assertEquals(5000L, salon.getProfilePictureBytes());
         verify(salonRepo).save(salon);
         verify(storageService).delete("salonhub/old-cover", "image");
+    }
+
+    @Test
+    void failedPreviousCoverDeletionIsQueuedForDurableRetry() {
+        User owner = user(7L, UserRole.OWNER);
+        Salon salon = salon(3L, owner);
+        salon.setProfilePicturePublicId("salonhub/old-cover");
+        MediaUploadResult uploaded = new MediaUploadResult(
+                "https://res.cloudinary.com/demo/image/upload/new.jpg", "salonhub/new-cover",
+                MediaResourceType.IMAGE, 1600, 900, 5000L, null);
+        when(salonRepo.findByOwnerId(owner.getId())).thenReturn(salon);
+        when(storageService.upload(any(), eq("salonhub/salon-covers")))
+                .thenReturn(ApiResponse.success("Uploaded", uploaded));
+        when(storageService.delete("salonhub/old-cover", "image"))
+                .thenReturn(ApiResponse.error("Unavailable"));
+
+        var response = service.uploadSalonCover(owner.getId(),
+                new MockMultipartFile("file", "cover.jpg", "image/jpeg", new byte[]{1}));
+
+        assertTrue(response.isSuccess());
+        verify(mediaCleanupService).queue("salonhub/old-cover", MediaResourceType.IMAGE);
     }
 
     @Test

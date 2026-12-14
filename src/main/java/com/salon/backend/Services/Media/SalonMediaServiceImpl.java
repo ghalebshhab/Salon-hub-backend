@@ -30,6 +30,7 @@ public class SalonMediaServiceImpl implements SalonMediaService {
     private final SalonRepo salonRepo;
     private final UserRepo userRepo;
     private final EmployeeWorkMediaRepo workMediaRepo;
+    private final MediaCleanupService mediaCleanupService;
 
     @Override
     @Transactional
@@ -121,8 +122,11 @@ public class SalonMediaServiceImpl implements SalonMediaService {
             Salon salon, ApiResponse<MediaUploadResult> uploaded) {
         if (!uploaded.isSuccess()) return ApiResponse.error(uploaded.getMessage());
         MediaUploadResult result = uploaded.getData();
+        mediaCleanupService.queueAfterRollback(result);
         if (result.resourceType() != MediaResourceType.IMAGE) {
-            storageService.delete(result.publicId(), "video");
+            if (!storageService.delete(result.publicId(), "video").isSuccess()) {
+                mediaCleanupService.queue(result.publicId(), result.resourceType());
+            }
             return ApiResponse.error("The salon profile picture must be an image.");
         }
         String previousPublicId = salon.getProfilePicturePublicId();
@@ -134,7 +138,9 @@ public class SalonMediaServiceImpl implements SalonMediaService {
         salon.setProfilePictureBytes(result.bytes());
         salonRepo.save(salon);
         if (previousPublicId != null && !previousPublicId.equals(result.publicId())) {
-            storageService.delete(previousPublicId, "image");
+            if (!storageService.delete(previousPublicId, "image").isSuccess()) {
+                mediaCleanupService.queue(previousPublicId, MediaResourceType.IMAGE);
+            }
         }
         return ApiResponse.success("Salon profile picture updated", mapUpload(result));
     }
@@ -149,6 +155,7 @@ public class SalonMediaServiceImpl implements SalonMediaService {
             User employee, ApiResponse<MediaUploadResult> uploaded, String normalizedCaption) {
         if (!uploaded.isSuccess()) return ApiResponse.error(uploaded.getMessage());
         MediaUploadResult result = uploaded.getData();
+        mediaCleanupService.queueAfterRollback(result);
         EmployeeWorkMedia media = new EmployeeWorkMedia();
         media.setSalon(employee.getSalon());
         media.setEmployee(employee);
