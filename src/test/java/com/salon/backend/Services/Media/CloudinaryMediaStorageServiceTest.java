@@ -28,6 +28,7 @@ import java.util.Map;
 import java.util.regex.Pattern;
 
 import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.Mockito.*;
 import static org.springframework.test.web.client.match.MockRestRequestMatchers.*;
 import static org.springframework.test.web.client.response.MockRestResponseCreators.*;
 
@@ -37,12 +38,14 @@ class CloudinaryMediaStorageServiceTest {
     private static final String TEST_SECRET = "test-signing-value";
     private MockRestServiceServer server;
     private CloudinaryMediaStorageService service;
+    private MediaCleanupService cleanupService;
 
     @BeforeEach
     void setUp() {
         RestClient.Builder builder = RestClient.builder();
         server = MockRestServiceServer.bindTo(builder).build();
-        service = new CloudinaryMediaStorageService("test-cloud", TEST_KEY, TEST_SECRET, builder);
+        cleanupService = mock(MediaCleanupService.class);
+        service = new CloudinaryMediaStorageService("test-cloud", TEST_KEY, TEST_SECRET, builder, cleanupService);
     }
 
     @Test
@@ -63,7 +66,7 @@ class CloudinaryMediaStorageServiceTest {
                 })
                 .andRespond(withSuccess("""
                         {"secure_url":"https://res.cloudinary.com/test-cloud/image/upload/work.png",
-                         "public_id":"salonhub/work", "resource_type":"image",
+                         "public_id":"salonhub/work", "resource_type":"image", "format":"png",
                          "width":1200,"height":800,"bytes":4500}
                         """, MediaType.APPLICATION_JSON));
 
@@ -90,7 +93,8 @@ class CloudinaryMediaStorageServiceTest {
                 })
                 .andRespond(withSuccess("""
                         {"secure_url":"https://res.cloudinary.com/test-cloud/video/upload/work.mp4",
-                         "public_id":"salonhub/work", "resource_type":"video", "duration":12.75}
+                         "public_id":"salonhub/work", "resource_type":"video", "format":"mp4",
+                         "width":1920,"height":1080,"bytes":4500,"duration":12.75}
                         """, MediaType.APPLICATION_JSON));
 
         var response = service.uploadRemote("https://drive.google.com/file/d/abc_123/view", null);
@@ -102,18 +106,20 @@ class CloudinaryMediaStorageServiceTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"-1", "\"not-a-number\""})
-    void invalidVideoDurationDoesNotBecomeStoredMetadata(String duration) {
+    @ValueSource(strings = {"-1", "\"not-a-number\"", "601"})
+    void invalidOrOverlongVideoDurationIsRejectedAndQueuedForCleanup(String duration) {
         server.expect(requestTo("https://api.cloudinary.com/v1_1/test-cloud/auto/upload"))
                 .andRespond(withSuccess("""
                         {"secure_url":"https://res.cloudinary.com/test-cloud/video/upload/work.mp4",
-                         "public_id":"salonhub/work", "resource_type":"video", "duration":%s}
+                         "public_id":"salonhub/work", "resource_type":"video", "format":"mp4",
+                         "width":1920,"height":1080,"bytes":4500,"duration":%s}
                         """.formatted(duration), MediaType.APPLICATION_JSON));
 
         var response = service.uploadRemote("https://drive.google.com/file/d/abc/view", "salonhub");
 
-        assertTrue(response.isSuccess());
-        assertNull(response.getData().durationSeconds());
+        assertFalse(response.isSuccess());
+        assertNull(response.getData());
+        verify(cleanupService).queue("salonhub/work", MediaResourceType.VIDEO);
         server.verify();
     }
 
@@ -173,7 +179,7 @@ class CloudinaryMediaStorageServiceTest {
     void missingConfigurationNeverReportsSuccessfulDeletionOrCallsProvider() {
         RestClient.Builder builder = RestClient.builder();
         MockRestServiceServer unconfiguredServer = MockRestServiceServer.bindTo(builder).build();
-        var unconfigured = new CloudinaryMediaStorageService("", "", "", builder);
+        var unconfigured = new CloudinaryMediaStorageService("", "", "", builder, mock(MediaCleanupService.class));
 
         assertFalse(unconfigured.isConfigured());
         assertFalse(unconfigured.upload(image(), "salonhub").isSuccess());
@@ -224,7 +230,8 @@ class CloudinaryMediaStorageServiceTest {
                         multipartField(((MockClientHttpRequest) request).getBodyAsString(), "file")))
                 .andRespond(withSuccess("""
                         {"secure_url":"https://res.cloudinary.com/test-cloud/image/upload/work.png",
-                         "public_id":"salonhub/work", "resource_type":"image"}
+                         "public_id":"salonhub/work", "resource_type":"image", "format":"png",
+                         "width":1200,"height":800,"bytes":4500}
                         """, MediaType.APPLICATION_JSON));
 
         assertTrue(service.uploadRemote(url, "salonhub").isSuccess());
@@ -312,7 +319,8 @@ class CloudinaryMediaStorageServiceTest {
         server.expect(requestTo("https://api.cloudinary.com/v1_1/test-cloud/auto/upload"))
                 .andRespond(withSuccess("""
                         {"secure_url":"https://res.cloudinary.com/test-cloud/image/upload/work",
-                         "public_id":"salonhub/work", "resource_type":"image"}
+                         "public_id":"salonhub/work", "resource_type":"image", "format":"png",
+                         "width":1200,"height":800,"bytes":4500}
                         """, MediaType.APPLICATION_JSON));
 
         assertTrue(service.upload(new MockMultipartFile("file", "work", type, bytes), "salonhub").isSuccess());
@@ -383,7 +391,7 @@ class CloudinaryMediaStorageServiceTest {
         String url = "https://res.cloudinary.com/test-cloud/image/upload/v123/salonhub/work%20photo.png";
         server.expect(requestTo("https://api.cloudinary.com/v1_1/test-cloud/auto/upload"))
                 .andRespond(withSuccess("{\"secure_url\":\"" + url
-                        + "\",\"public_id\":\"salonhub/work photo\",\"resource_type\":\"image\","
+                        + "\",\"public_id\":\"salonhub/work photo\",\"resource_type\":\"image\",\"format\":\"png\",\"width\":1200,\"height\":800,\"bytes\":4500,"
                         + "\"future_provider_field\":{\"enabled\":true}}", MediaType.APPLICATION_JSON));
 
         var response = service.upload(image(), "salonhub");
@@ -391,6 +399,26 @@ class CloudinaryMediaStorageServiceTest {
         assertTrue(response.isSuccess());
         assertEquals(url, response.getData().secureUrl());
         assertEquals("salonhub/work photo", response.getData().publicId());
+        server.verify();
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "{\"format\":\"svg\",\"width\":1200,\"height\":800,\"bytes\":4500}",
+            "{\"format\":\"png\",\"width\":0,\"height\":800,\"bytes\":4500}",
+            "{\"format\":\"png\",\"width\":6001,\"height\":800,\"bytes\":4500}",
+            "{\"format\":\"png\",\"width\":1200,\"height\":800,\"bytes\":8388609}"
+    })
+    void invalidImageProviderMetadataIsRejectedAndQueuedForCleanup(String metadata) {
+        server.expect(requestTo("https://api.cloudinary.com/v1_1/test-cloud/auto/upload"))
+                .andRespond(withSuccess("{\"secure_url\":\"https://res.cloudinary.com/test-cloud/image/upload/work.png\","
+                        + "\"public_id\":\"salonhub/work\",\"resource_type\":\"image\"," + metadata.substring(1), MediaType.APPLICATION_JSON));
+
+        var response = service.uploadRemote("https://drive.google.com/file/d/abc/view", "salonhub");
+
+        assertFalse(response.isSuccess());
+        assertNull(response.getData());
+        verify(cleanupService).queue("salonhub/work", MediaResourceType.IMAGE);
         server.verify();
     }
 

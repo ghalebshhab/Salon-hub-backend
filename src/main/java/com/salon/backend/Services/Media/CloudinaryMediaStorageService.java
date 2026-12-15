@@ -4,6 +4,7 @@ import com.salon.backend.DTOs.ApiResponse;
 import com.salon.backend.Entities.media.MediaResourceType;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.context.annotation.Lazy;
 import org.springframework.http.MediaType;
 import org.springframework.stereotype.Service;
 import org.springframework.util.LinkedMultiValueMap;
@@ -28,6 +29,8 @@ public class CloudinaryMediaStorageService implements MediaStorageService {
 
     private static final long MAX_IMAGE_BYTES = 8L * 1024 * 1024;
     private static final long MAX_VIDEO_BYTES = 40L * 1024 * 1024;
+    private static final int MAX_MEDIA_DIMENSION = 6_000;
+    private static final double MAX_VIDEO_DURATION_SECONDS = 600;
     private static final Set<String> IMAGE_TYPES = Set.of(
             "image/jpeg", "image/png", "image/webp", "image/gif");
     private static final Set<String> VIDEO_TYPES = Set.of("video/mp4", "video/webm");
@@ -39,21 +42,24 @@ public class CloudinaryMediaStorageService implements MediaStorageService {
     private final String cloudName;
     private final String apiKey;
     private final String apiSecret;
+    private final MediaCleanupService cleanupService;
 
     @Autowired
     public CloudinaryMediaStorageService(
             @Value("${cloudinary.cloud-name:}") String cloudName,
             @Value("${cloudinary.api-key:}") String apiKey,
-            @Value("${cloudinary.api-secret:}") String apiSecret) {
-        this(cloudName, apiKey, apiSecret, RestClient.builder());
+            @Value("${cloudinary.api-secret:}") String apiSecret,
+            @Lazy MediaCleanupService cleanupService) {
+        this(cloudName, apiKey, apiSecret, RestClient.builder(), cleanupService);
     }
 
     CloudinaryMediaStorageService(String cloudName, String apiKey, String apiSecret,
-                                 RestClient.Builder clientBuilder) {
+                                 RestClient.Builder clientBuilder, MediaCleanupService cleanupService) {
         this.restClient = clientBuilder.build();
         this.cloudName = cloudName == null ? "" : cloudName.trim();
         this.apiKey = apiKey == null ? "" : apiKey.trim();
         this.apiSecret = apiSecret == null ? "" : apiSecret.trim();
+        this.cleanupService = cleanupService;
     }
 
     @Override
@@ -164,16 +170,28 @@ public class CloudinaryMediaStorageService implements MediaStorageService {
                 || !isDeliveryUrl(secureUrl, type)) {
             return ApiResponse.error("Cloudinary did not return valid HTTPS media delivery details. Please retry the upload.");
         }
-        MediaUploadResult result = new MediaUploadResult(
-                secureUrl,
-                publicId,
-                "video".equals(type) ? MediaResourceType.VIDEO : MediaResourceType.IMAGE,
-                number(response.get("width")),
-                number(response.get("height")),
-                longNumber(response.get("bytes")),
-                "video".equals(type) ? durationSeconds(response.get("duration")) : null
-        );
+        MediaUploadResult result = mediaResult(response, secureUrl, publicId, type);
+        if (result == null) {
+            // The provider already accepted an upload, so preserve its validated identity for retryable cleanup.
+            cleanupService.queue(publicId, "video".equals(type) ? MediaResourceType.VIDEO : MediaResourceType.IMAGE);
+            return ApiResponse.error("Cloudinary returned media that exceeds SalonHub's allowed format or limits.");
+        }
         return ApiResponse.success("Media uploaded successfully", result);
+    }
+
+    private MediaUploadResult mediaResult(Map<String, Object> response, String secureUrl, String publicId, String type) {
+        boolean video = "video".equals(type);
+        String format = response.get("format") instanceof String value ? value.toLowerCase(Locale.ROOT) : "";
+        if (!(video ? Set.of("mp4", "webm") : Set.of("jpg", "jpeg", "png", "webp", "gif")).contains(format)) return null;
+        Integer width = positiveInteger(response.get("width"));
+        Integer height = positiveInteger(response.get("height"));
+        Long bytes = positiveLong(response.get("bytes"));
+        if (width == null || height == null || bytes == null || width > MAX_MEDIA_DIMENSION || height > MAX_MEDIA_DIMENSION
+                || bytes > (video ? MAX_VIDEO_BYTES : MAX_IMAGE_BYTES)) return null;
+        Double duration = video ? durationSeconds(response.get("duration")) : null;
+        if (video && (duration == null || duration > MAX_VIDEO_DURATION_SECONDS)) return null;
+        return new MediaUploadResult(secureUrl, publicId,
+                video ? MediaResourceType.VIDEO : MediaResourceType.IMAGE, width, height, bytes, duration);
     }
 
     private boolean isDeliveryUrl(String value, String resourceType) {
@@ -287,11 +305,19 @@ public class CloudinaryMediaStorageService implements MediaStorageService {
     }
 
     private int unsigned(byte value) { return value & 0xff; }
-    private Integer number(Object value) { return value instanceof Number number ? number.intValue() : null; }
-    private Long longNumber(Object value) { return value instanceof Number number ? number.longValue() : null; }
+    private Integer positiveInteger(Object value) {
+        if (!(value instanceof Number number) || number.doubleValue() != Math.rint(number.doubleValue())) return null;
+        double numberValue = number.doubleValue();
+        return Double.isFinite(numberValue) && numberValue > 0 && numberValue <= Integer.MAX_VALUE ? (int) numberValue : null;
+    }
+    private Long positiveLong(Object value) {
+        if (!(value instanceof Number number) || number.doubleValue() != Math.rint(number.doubleValue())) return null;
+        double numberValue = number.doubleValue();
+        return Double.isFinite(numberValue) && numberValue > 0 && numberValue <= Long.MAX_VALUE ? (long) numberValue : null;
+    }
     private Double durationSeconds(Object value) {
         if (!(value instanceof Number number)) return null;
         double duration = number.doubleValue();
-        return Double.isFinite(duration) && duration >= 0 ? duration : null;
+        return Double.isFinite(duration) && duration > 0 ? duration : null;
     }
 }

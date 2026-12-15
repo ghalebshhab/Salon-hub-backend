@@ -186,3 +186,14 @@ also passed `npm.cmd run check`: ESLint with zero warnings, 215 tests and a prod
 That frontend verification includes pre-existing user changes and is not a clean daily-branch
 reproducibility claim. No Cloudinary credentials were available, so no live provider request
 or live cleanup success is claimed.
+
+December 15 continuation enforces the selected media limits against the authoritative
+Cloudinary upload response for both Device and normalized Google Drive imports. The provider
+must report an allowlisted delivered format, positive width/height and byte count, dimensions
+no greater than 6000 pixels, and the existing 8 MB image or 40 MB video limits. Videos must
+also report a positive duration no greater than ten minutes. Rejecting a provider-accepted
+asset queues its validated identity in the durable deletion queue, preventing a rejected
+remote import from becoming an orphan. Mocked provider tests cover invalid formats, missing or
+invalid dimensions/bytes, over-limit bytes and overlong/malformed video durations. This does
+not inspect Drive bytes before Cloudinary fetches them, nor does it complete the remaining
+public-employee, creation/gallery UX, or Jordan boundary work. Item 2 remains IN PROGRESS.
